@@ -1,0 +1,216 @@
+{% extends "base.html" %}
+{% block title %}{{ product.display_name }}{% endblock %}
+
+{% block header_search %}
+<form class="search-form" method="get" action="/public/">
+  <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="search-icon"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+  <input type="text" name="q" placeholder="Buscar produtos...">
+</form>
+{% endblock %}
+
+{% block content %}
+<nav class="breadcrumb"><a href="/public/">← Voltar para produtos</a></nav>
+<div class="product-header">
+  <h1>{{ product.display_name }}</h1>
+  {% if product.reference_model %}
+  <p class="model">Modelo: <span>{{ product.reference_model }}</span></p>
+  {% endif %}
+</div>
+
+<div class="content-grid">
+  <div class="main-column">
+    <h2 class="section-title">Melhores Ofertas</h2>
+    {% if not listings %}
+    <p class="empty">Nenhuma oferta disponível no momento.</p>
+    {% else %}
+    <div class="comparison-list">
+      {% for l in listings %}
+      <a class="comparison-row {% if loop.first %}best-deal{% endif %}" href="{{ l.url }}" target="_blank" rel="noopener">
+        {% if loop.first %}<div class="badge-best">Melhor Preço</div>{% endif %}
+        <div class="thumb-wrap">
+          {% if l.image_url %}
+            <img src="{{ l.image_url }}" alt="" loading="lazy">
+          {% else %}
+            <div class="no-photo">📦</div>
+          {% endif %}
+        </div>
+        <div class="info">
+          <span class="site-badge site-{{ l.site }}">{{ l.site }}</span>
+          <p class="title">{{ l.title }}</p>
+          {% if l.seller %}<p class="seller">Vendido por: <span>{{ l.seller }}</span></p>{% endif %}
+        </div>
+        <div class="price-col">
+          {% if l.original_price and l.original_price > l.current_price %}
+            <s class="original">R$ {{ "%.2f"|format(l.original_price) }}</s>
+          {% endif %}
+          <span class="price">R$ {{ "%.2f"|format(l.current_price) }}</span>
+          <span class="go">Ir à loja →</span>
+        </div>
+      </a>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="side-column">
+    <h2 class="section-title">Análise de Preços</h2>
+    {% if price_stats %}
+      {% if price_stats.is_lowest_now %}
+      <div class="best-price-badge">🔥 Menor Preço Histórico!</div>
+      {% endif %}
+      <div class="price-analysis">
+        <div class="stat">
+          <span class="label">Maior Preço</span>
+          <span class="value">R$ {{ "%.2f"|format(price_stats.highest) }}</span>
+        </div>
+        <div class="stat highlight-{% if price_stats.is_lowest_now %}yes{% else %}no{% endif %}">
+          <span class="label">Menor Preço</span>
+          <span class="value">R$ {{ "%.2f"|format(price_stats.lowest) }}</span>
+        </div>
+        <div class="stat">
+          <span class="label">Preço Atual</span>
+          <span class="value">{% if price_stats.current %}R$ {{ "%.2f"|format(price_stats.current) }}{% else %}N/A{% endif %}</span>
+        </div>
+      </div>
+    {% endif %}
+    
+    <h2 class="section-title" style="margin-top: 1rem;">Histórico de Preços</h2>
+    <div class="chart-wrap public-chart" style="position: relative;">
+      <canvas id="priceChart"></canvas>
+      <div id="chartjs-tooltip">
+        <p class="tooltip-price">R$ 0,00</p>
+        <p class="tooltip-date">DATA</p>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script src="https://cdn.jsdelivr.net/npm/luxon@3"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-luxon@1"></script>
+<script>
+const rawSeries = {{ history_json | safe }};
+
+if (!rawSeries || !rawSeries.length) {
+  document.querySelector('.chart-wrap').innerHTML =
+    '<p class="empty" style="text-align: center; margin-top: 2rem;">Sem histórico ainda.</p>';
+} else {
+  Chart.defaults.color = '#8b949e';
+  Chart.defaults.font.family = "'Inter', 'Roboto', sans-serif";
+  
+  // Agrega os dados para encontrar o menor preço por dia
+  const dailyPrices = {};
+  rawSeries.forEach(series => {
+    series.data.forEach(point => {
+      // Assume-se que point.x é um ISO string
+      const dateStr = point.x.split('T')[0]; 
+      if (!dailyPrices[dateStr] || point.y < dailyPrices[dateStr]) {
+        dailyPrices[dateStr] = point.y;
+      }
+    });
+  });
+  
+  const aggregatedData = Object.keys(dailyPrices)
+    .sort()
+    .map(date => ({ x: date, y: dailyPrices[date] }));
+    
+  let chartInstance = null;
+  const ctx = document.getElementById('priceChart').getContext('2d');
+  const tooltipEl = document.getElementById('chartjs-tooltip');
+
+  const externalTooltipHandler = (context) => {
+    const {chart, tooltip} = context;
+    if (tooltip.opacity === 0) {
+      tooltipEl.style.opacity = 0;
+      return;
+    }
+    
+    if (tooltip.body) {
+      const dataPoint = tooltip.dataPoints[0];
+      const price = dataPoint.parsed.y;
+      
+      const luxonDate = luxon.DateTime.fromJSDate(new Date(dataPoint.parsed.x)).setLocale('pt-BR');
+      const formattedDate = luxonDate.toFormat("dd MMM yyyy").toUpperCase();
+      
+      const priceFormatted = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 0 }).format(price);
+      
+      tooltipEl.querySelector('.tooltip-price').innerHTML = priceFormatted;
+      tooltipEl.querySelector('.tooltip-date').innerHTML = formattedDate;
+    }
+
+    const position = context.chart.canvas.getBoundingClientRect();
+    
+    tooltipEl.style.opacity = 1;
+    // Posição ajustada baseada no canvas (para funcionar com parent relatives)
+    tooltipEl.style.left = tooltip.caretX + 'px';
+    tooltipEl.style.top = (tooltip.caretY - tooltipEl.offsetHeight - 15) + 'px';
+  };
+
+  const renderChart = () => {
+    const gradient = ctx.createLinearGradient(0, 0, 0, 400);
+    gradient.addColorStop(0, 'rgba(0, 191, 165, 0.3)'); // Verde-água transparente
+    gradient.addColorStop(1, 'rgba(0, 191, 165, 0)');
+    
+    const datasets = [{
+      label: "Menor Preço",
+      data: aggregatedData,
+      borderColor: '#00bfa5', // Verde-água Zoom
+      backgroundColor: gradient,
+      borderWidth: 3,
+      tension: 0.1,
+      pointRadius: 0,
+      pointHoverRadius: 6,
+      pointHoverBackgroundColor: '#fff',
+      pointHoverBorderColor: '#673ab7', // Roxo Zoom
+      pointHoverBorderWidth: 4,
+      fill: true,
+    }];
+    
+    if (chartInstance) {
+      chartInstance.data.datasets = datasets;
+      chartInstance.update();
+    } else {
+      chartInstance = new Chart(ctx, {
+        type: 'line',
+        data: { datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: {
+            mode: 'index',
+            intersect: false,
+          },
+          scales: {
+            x: { 
+              type: 'time', 
+              time: { unit: 'day', tooltipFormat: 'dd/MM/yyyy', displayFormats: { day: 'dd MMM' } },
+              grid: { display: false },
+              border: { display: false },
+              ticks: { maxTicksLimit: 8, font: { size: 11 } },
+              adapters: { date: { locale: 'pt-BR' } }
+            },
+            y: {
+              beginAtZero: false,
+              ticks: { callback: v => v, padding: 10, maxTicksLimit: 6, font: { size: 11 } },
+              grid: { color: 'rgba(139, 148, 158, 0.15)', borderDash: [5, 5] },
+              border: { display: false }
+            },
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              enabled: false,
+              position: 'nearest',
+              external: externalTooltipHandler
+            }
+          },
+        }
+      });
+    }
+  };
+  
+  renderChart();
+}
+</script>
+{% endblock %}
